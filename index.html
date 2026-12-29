@@ -25,19 +25,43 @@ h2{font-size:19px;margin:18px 0 8px}
 body.full #top{position:fixed;inset:0;bottom:0;overflow:auto;z-index:4}body.full #extra{display:block;margin-top:12px}
 body.full #now{white-space:normal;font-size:18px;font-weight:700}
 #lyrics{margin-top:12px;font-size:18px;line-height:1.8;color:#888;white-space:pre-wrap}#lyrics .cur{color:#fff;font-weight:700}
+/* Phone */
+@media (max-width:899px),(max-height:599px){
+  #top .row{flex-wrap:nowrap;overflow-x:auto;gap:4px}#top .row button{flex:none;padding:10px 11px}#full{font-size:13px}
+  .song button{min-height:40px}#bar button{min-height:44px}
+}
+@media (orientation:landscape) and (max-height:599px){
+  body:not(.full) #top:not(.idle){display:grid;grid-template-columns:240px 1fr;column-gap:10px;align-content:center}
+  body:not(.full) #top:not(.idle) #playerBox{grid-row:span 2;min-height:200px;height:200px}body:not(.full) #top:not(.idle) .row{align-items:center}
+}
+/* Desktop */
+@media (min-width:900px) and (min-height:600px){
+  body{padding:0 400px 0 190px}
+  #bar{top:0;right:auto;width:190px;flex-direction:column;justify-content:flex-start;gap:4px;padding:16px 8px}
+  #bar button{flex:none;text-align:left;font-size:17px;border-radius:8px}#bar button.on{background:#222}
+  body:not(.full) #top{position:fixed;left:auto;right:0;top:0;bottom:0;width:400px;overflow:auto;background:#181818;padding:12px}
+  main{max-width:900px;margin:auto;padding:16px 24px}.grid{grid-template-columns:repeat(4,1fr)}
+  .song:hover{background:#1d1d1d}
+  body.full{padding:0}body.full #top{padding:12px max(12px,calc(50% - 420px))}
+}
+#mini{position:fixed;left:6px;right:6px;bottom:66px;z-index:3;display:flex;gap:8px;align-items:center;background:#282828;border-radius:10px;padding:6px}
+#mini[hidden],body.full #mini{display:none}#mini img{width:56px;height:36px;object-fit:cover}
+#miniText{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+body{padding-bottom:140px}
+@media (min-width:900px) and (min-height:600px){#mini{left:196px;right:406px;bottom:8px}}
 </style></head><body>
 <div id="top" class="idle"><div id="playerBox"><div id="player"></div></div><div id="now">Nothing playing</div>
 <div class="row"><button id="prev">⏮</button><button id="next">⏭</button><button id="fav">♡</button><button id="full">⤢ Now playing</button><button id="showQueue">☰ Queue</button><button id="jam">Start Jam</button></div>
 <div id="extra"><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="at">0:00</span><span id="len">0:00</span></div>
 <div class="row"><button id="pause">⏯</button><button id="shuffle">🔀 Shuffle</button><button id="repeat">🔁 Off</button></div><div id="lyrics"></div></div></div>
-<main><nav id="tabs"></nav><div id="msg"></div><div id="jamView"></div><div id="view"></div></main><div id="bar"></div>
+<main><nav id="tabs"></nav><div id="msg"></div><div id="jamView"></div><div id="view"></div></main><div id="mini" hidden><img id="miniImg" alt=""><div id="miniText"></div><button id="miniPlay">▶</button><button id="miniNext">⏭</button></div><div id="bar"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 function load(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}}
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
 let key=load('key',''),favs=load('favs',[]),lists=load('lists',{}),skips=load('skips',{}),history=load('history',[]);
-let queue=[],current=null,player,ready=false,tab='Search',results=[],fresh=[],host=null,guest=null,uploadsCache={};
+let pending=null,fails=0,queue=[],current=null,player,ready=false,tab='Search',results=[],fresh=[],host=null,guest=null,uploadsCache={};
 let plays=load('plays',{}),seconds=load('seconds',0),clean=load('clean',false),region=load('region','CH'),cache=load('cache',{}),mix=null,conns=[],jamState=null,lastSent='',shuffle=load('shuffle',false),repeat=load('repeat','off'),myName=load('name',''),lines=[];
 function askName(){if(!myName){myName=(prompt('Your name for the Jam')||'Friend').slice(0,20);save('name',myName)}return myName}
 const explicit=s=>clean&&/\bexplicit\b|\[e\]|\(e\)/i.test(s.title);
@@ -92,12 +116,13 @@ async function related(seed){
 
 function play(s){
   if(guest){guest.send({type:'add',song:s});say('Added to the Jam: '+s.title);return}
-  if(!ready){say('Player is still loading, tap again.');return}
+  if(!ready){pending=s;say('Loading the YouTube player… If nothing happens, something on this network may be blocking youtube.com.');return}
   if(explicit(s)){say('Skipped explicit song.');if(queue.length)play(queue.shift());return}
   $('#top').classList.remove('idle');
   const p=plays[s.id]??={song:s,n:0};p.n++;save('plays',plays);
   current=s;history.push(s);history=history.slice(-100);save('history',history);
-  player.loadVideoById(s.id);getLyrics(s);$('#now').textContent=s.title+' · '+s.artist;drawFav();keepAwake();
+  player.loadVideoById(s.id);getLyrics(s);showMini();
+  setTimeout(()=>{if(current?.id===s.id&&[-1,5].includes(player.getPlayerState?.()))say('Tap ▶ on the video to start it.')},3000);$('#now').textContent=s.title+' · '+s.artist;drawFav();keepAwake();
 }
 async function next(skipped){
   if(!current&&!queue.length)return;
@@ -111,9 +136,9 @@ async function next(skipped){
 }
 function keepAwake(){navigator.wakeLock?.request('screen').catch(()=>{})}
 window.onYouTubeIframeAPIReady=()=>{player=new YT.Player('player',{playerVars:{playsinline:1},events:{
-  onReady:()=>ready=true,
-  onStateChange:e=>{if(e.data===0)next(false)},
-  onError:()=>{say('This video cannot play here, skipping.');next(false)}}})};
+  onReady:()=>{ready=true;if(pending){const s=pending;pending=null;say('');play(s)}},
+  onStateChange:e=>{if(e.data===1){fails=0;say('')}$('#miniPlay').textContent=e.data===1?'⏸':'▶';if(e.data===0)next(false)},
+  onError:e=>{if(++fails>3){say(`YouTube will not play these videos here (error ${e.data}).`);return}say(`This video cannot play here (error ${e.data}), skipping.`);next(false)}}})};
 const tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';document.body.append(tag);
 
 function btn(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;return b}
@@ -245,6 +270,9 @@ modes();
 const setFull=on=>{document.body.classList.toggle('full',on);$('#full').textContent=on?'✕ Close':'⤢ Now playing'};
 $('#full').onclick=()=>setFull(!document.body.classList.contains('full'));
 $('#showQueue').onclick=()=>{setFull(false);go('Queue')};
+function showMini(){$('#mini').hidden=false;$('#miniText').textContent=current.title+' · '+current.artist;$('#miniImg').src=current.img}
+$('#miniPlay').onclick=()=>$('#pause').click();$('#miniNext').onclick=()=>next(true);
+$('#miniText').onclick=$('#miniImg').onclick=()=>{$('#full').click();scrollTo(0,0)};
 $('#next').onclick=()=>next(true);
 $('#prev').onclick=()=>{if(history.length>1){history.pop();play(history.pop())}};
 $('#fav').onclick=()=>{if(!current)return;
@@ -286,14 +314,20 @@ function share(){
   say('Friends open: '+url);
   if(navigator.share)navigator.share({url}).catch(()=>{});
 }
+// A Jam link must never leave the app without a player
+let left=false;
+function leaveJam(why){if(left)return;left=true;guest=null;$('#top').style.display='';$('#jamView').replaceChildren();$('#leave')?.remove();
+  window.history.replaceState(null,'',location.pathname);tab=key?'Home':'Settings';draw();say(why)}
 if(jamId){
   $('#top').style.display='none';say('Joining Jam…');
+  const out=btn('✕ Leave Jam and play on this device',()=>leaveJam('You left the Jam.'));out.id='leave';out.className='link';$('#msg').before(out);
+  setTimeout(()=>{if(!guest)leaveJam('That Jam is not running any more. You can play songs here as normal.')},8000);
   const me=new Peer();
   me.on('open',()=>{const c=me.connect(jamId);
-    c.on('open',()=>{guest=c;c.send({type:'hello',name:askName()});say('Joined. Tap a song to add it.');draw()});
+    c.on('open',()=>{if(left){c.close();return}guest=c;c.send({type:'hello',name:askName()});say('Joined. Tap a song to add it.');draw()});
     c.on('data',m=>{if(m.type==='state'){jamState=m;renderJam()}else if(m.type==='results'){results=m.songs;say('');draw()}else say(m.text)});
-    c.on('close',()=>{$('#jamView').replaceChildren();say('The Jam ended.')})});
-  me.on('error',()=>say('Could not join. Ask for a new link.'));
+    c.on('close',()=>leaveJam('The Jam ended.'))});
+  me.on('error',()=>leaveJam('Could not join that Jam. You can play songs here as normal.'));
 }
 tab=jamId?'Search':key?'Home':'Settings';
 draw();
@@ -306,6 +340,17 @@ if(!key&&!jamId)say('Paste your free YouTube API key to begin.');
 #dj .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700}
 #dj .pads{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:4px}#dj .pads button{min-height:38px;font-size:11px;padding:3px;touch-action:none}
 #dj label{display:flex;align-items:center;gap:4px}#dj label span{width:42px;color:#999}#dj input[type=range]{flex:1;min-width:0;padding:0;accent-color:#1db954}
+#dj #djmix{display:none}
+@media (max-width:899px),(max-height:599px){
+  #dj #djmix{display:inline-block}#dj:not(.mix) .deck label{display:none}
+  #dj button{min-height:40px}
+}
+@media (orientation:portrait) and (max-width:700px){#dj .decks{grid-template-columns:1fr}}
+@media (orientation:landscape) and (max-height:599px){
+  #dj{padding:4px;font-size:12px}#dj canvas{height:30px}#dj .deck{padding:4px}#dj .row{gap:4px}
+  #dj button{min-height:32px;padding:4px 8px}#dj .pads button{min-height:32px}
+}
+@media (min-width:900px) and (min-height:600px){#dj{padding:16px max(16px,calc(50% - 700px))}#dj canvas{height:90px}#dj .pads button{min-height:48px;font-size:13px}}
 </style>
 <div id="dj"></div>
 <script>
@@ -480,8 +525,8 @@ async function connect(){
 function build(){
   built=true;ctx=new AudioContext({latencyHint:'interactive'});decks.push(makeDeck(0),makeDeck(1));mix();
   const top=el('div','row');const file=el('input');Object.assign(file,{type:'file',multiple:true,accept:'audio/*',hidden:true});file.onchange=()=>importFiles([...file.files]);
-  top.append(btn('✕ Exit DJ',()=>{decks.forEach(stop);root.classList.remove('open')}),btn('+ Add my music',()=>file.click()),btn('Connect FLX2',connect),
-    btn('Learn buttons',async()=>{if(!midiOn)await connect();if(!midiOn)return;midiMap={};used=new Set();lastKey='';step=0;learning=true;showStep()}),file);
+  top.append(btn('✕ Exit DJ',()=>{decks.forEach(stop);root.classList.remove('open')}),btn('+ Add my music',()=>file.click()),btn('Connect FLX2',connect),Object.assign(btn('Mixer',()=>root.classList.toggle('mix')),{id:'djmix'}),
+    btn('Learn buttons',async()=>{if(!midiOn)await connect();if(!midiOn)return;root.classList.add('mix');midiMap={};used=new Set();lastKey='';step=0;learning=true;showStep()}),file);
   const msg=el('div');msg.id='djmsg';msg.style.color='#f5a623';const learn=el('div','row');learn.id='djlearn';
   const grid=el('div','decks');grid.append(...decks.map(deckUI));
   const xl=el('label'),x=el('input');x.id='djx';Object.assign(x,{type:'range',min:0,max:1,step:.005,value:.5});x.oninput=()=>{cross=+x.value;mix()};xl.append(el('span','','A'),x,el('span','','B'));
