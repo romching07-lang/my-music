@@ -20,10 +20,17 @@ h2{font-size:19px;margin:18px 0 8px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .grid button{border-radius:8px;text-align:left;padding:18px 10px;font-weight:700;color:#fff}
 .link{display:block;width:100%;text-align:left;border-radius:8px;margin:6px 0;padding:14px}
+#extra{display:none}#seek{width:100%;padding:0;accent-color:#1db954}
+.times{display:flex;justify-content:space-between;color:#999;font-size:13px}
+body.full #top{position:fixed;inset:0;bottom:0;overflow:auto;z-index:4}body.full #extra{display:block;margin-top:12px}
+body.full #now{white-space:normal;font-size:18px;font-weight:700}
+#lyrics{margin-top:12px;font-size:18px;line-height:1.8;color:#888;white-space:pre-wrap}#lyrics .cur{color:#fff;font-weight:700}
 </style></head><body>
 <div id="top" class="idle"><div id="playerBox"><div id="player"></div></div><div id="now">Nothing playing</div>
-<div class="row"><button id="prev">⏮</button><button id="next">⏭</button><button id="fav">♡</button><button id="jam">Start Jam</button></div></div>
-<main><nav id="tabs"></nav><div id="msg"></div><div id="view"></div></main><div id="bar"></div>
+<div class="row"><button id="prev">⏮</button><button id="next">⏭</button><button id="fav">♡</button><button id="full">⤢ Now playing</button><button id="showQueue">☰ Queue</button><button id="jam">Start Jam</button></div>
+<div id="extra"><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="at">0:00</span><span id="len">0:00</span></div>
+<div class="row"><button id="pause">⏯</button><button id="shuffle">🔀 Shuffle</button><button id="repeat">🔁 Off</button></div><div id="lyrics"></div></div></div>
+<main><nav id="tabs"></nav><div id="msg"></div><div id="jamView"></div><div id="view"></div></main><div id="bar"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
@@ -31,7 +38,8 @@ function load(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{retur
 function save(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
 let key=load('key',''),favs=load('favs',[]),lists=load('lists',{}),skips=load('skips',{}),history=load('history',[]);
 let queue=[],current=null,player,ready=false,tab='Search',results=[],fresh=[],host=null,guest=null,uploadsCache={};
-let plays=load('plays',{}),seconds=load('seconds',0),clean=load('clean',false),region=load('region','CH'),cache=load('cache',{}),mix=null;
+let plays=load('plays',{}),seconds=load('seconds',0),clean=load('clean',false),region=load('region','CH'),cache=load('cache',{}),mix=null,conns=[],jamState=null,lastSent='',shuffle=load('shuffle',false),repeat=load('repeat','off'),myName=load('name',''),lines=[];
+function askName(){if(!myName){myName=(prompt('Your name for the Jam')||'Friend').slice(0,20);save('name',myName)}return myName}
 const explicit=s=>clean&&/\bexplicit\b|\[e\]|\(e\)/i.test(s.title);
 const jamId=new URLSearchParams(location.search).get('jam');
 const say=t=>$('#msg').textContent=t||'';
@@ -89,12 +97,15 @@ function play(s){
   $('#top').classList.remove('idle');
   const p=plays[s.id]??={song:s,n:0};p.n++;save('plays',plays);
   current=s;history.push(s);history=history.slice(-100);save('history',history);
-  player.loadVideoById(s.id);$('#now').textContent=s.title+' · '+s.artist;drawFav();keepAwake();
+  player.loadVideoById(s.id);getLyrics(s);$('#now').textContent=s.title+' · '+s.artist;drawFav();keepAwake();
 }
 async function next(skipped){
   if(!current&&!queue.length)return;
   if(skipped&&current&&player.getCurrentTime()<30){skips[current.id]=(skips[current.id]||0)+1;save('skips',skips)}
-  const s=queue.shift()||await related(current);
+  if(!skipped&&repeat==='one'&&current){player.seekTo(0);player.playVideo();return}
+  if(repeat==='all'&&current&&queue.length)queue.push(current);
+  const pick=queue.length&&shuffle?queue.splice(Math.floor(Math.random()*(repeat==='all'?queue.length-1||1:queue.length)),1)[0]:queue.shift();
+  const s=pick||await related(current);
   if(s)play(s);else say('No related song found. Search for something new.');
   if(tab==='Queue')draw();
 }
@@ -110,7 +121,7 @@ function row(s,remove){
   const d=document.createElement('div');d.className='song';
   const i=new Image();i.src=s.img;i.alt='';
   const t=document.createElement('div');const b=document.createElement('b'),m=document.createElement('small');
-  b.textContent=s.title;m.textContent=s.artist;t.append(b,m);t.onclick=()=>play(s);d.append(i,t);
+  b.textContent=s.title;m.textContent=s.artist+(s.by?' · added by '+s.by:'');t.append(b,m);t.onclick=()=>play(s);d.append(i,t);
   if(!guest){d.append(btn('+Q',()=>{queue.push(s);say('Added to queue')}),btn('+PL',()=>addToList(s)))}
   if(remove)d.append(btn('✕',()=>{remove();draw()}));
   return d;
@@ -164,6 +175,9 @@ function draw(){
   if(tab==='Search'){
     const f=document.createElement('form');f.className='row';f.style.marginTop='8px';
     const q=document.createElement('input');q.placeholder='Song or artist';f.append(q,btn('Search'));
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(SR){const mic=btn('🎤',()=>{const r=new SR();r.lang=navigator.language;say('Listening… say the song, artist or some words from it');
+      r.onresult=e=>{q.value=e.results[0][0].transcript;say('');f.requestSubmit()};r.onerror=()=>say('Could not hear that. Check the microphone permission.');r.start()});mic.type='button';f.append(mic)}
     f.onsubmit=e=>{e.preventDefault();if(!q.value.trim())return;
       if(guest){guest.send({type:'search',q:q.value});say('Searching…')}else run(async()=>{results=await search(q.value);draw()})};
     add(f,...results.map(s=>row(s)));
@@ -175,7 +189,10 @@ function draw(){
       const h=document.createElement('h3');h.textContent=name+' ';
       h.append(btn('▶',()=>{if(l.length){queue=l.slice(1);play(l[0])}}),btn('Delete',()=>{if(confirm('Delete '+name+'?')){delete lists[name];save('lists',lists);draw()}}));
       add(h,...l.map((s,i)=>row(s,()=>{l.splice(i,1);save('lists',lists)})))}}
-  if(tab==='Queue'){if(!queue.length)empty('Empty. A related song plays automatically.');add(...queue.map((s,i)=>row(s,()=>queue.splice(i,1))))}
+  if(tab==='Queue'){title(host?`Jam · ${conns.length+1} listening`:'Queue');if(host)empty(state().names.join(', '));
+    if(current){title('Now playing');add(row(current))}title('Next up');if(!queue.length)empty('Empty. A related song plays automatically.');add(...queue.map((s,i)=>{const r=row(s,()=>queue.splice(i,1));
+      const move=d=>{const j=i+d;if(j<0||j>=queue.length)return;[queue[i],queue[j]]=[queue[j],queue[i]];draw()};
+      r.append(btn('↑',()=>move(-1)),btn('↓',()=>move(1)));return r}))}
   if(tab==='New'){
     add(btn('Check my favorite artists',()=>run(async()=>{
       const chs=[...new Set(favs.map(f=>f.channel))].slice(0,20);if(!chs.length)throw Error('Add some favorites first.');
@@ -195,6 +212,39 @@ function draw(){
   }
 }
 setInterval(()=>{if(player&&ready&&player.getPlayerState?.()===1){seconds+=5;save('seconds',seconds)}},5000);
+// Lyrics from the community database lrclib.net
+async function getLyrics(song){
+  const box=$('#lyrics');lines=[];box.textContent='Finding lyrics…';
+  const clean=song.title.replace(/\(.*?\)|\[.*?\]|\|.*$/g,'').replace(/official.*$/i,'').trim();
+  const parts=clean.split(/ [-–—] /);
+  const artist=parts.length>1?parts[0]:song.artist.replace(/VEVO$/i,''),track=parts.length>1?parts[1]:clean;
+  try{
+    const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams({track_name:track.replace(/ (ft|feat)\.? .*$/i,''),artist_name:artist.split(/,| & | x | ft\.? | feat\.? /i)[0]}));
+    const l=await r.json();if(current?.id!==song.id)return;
+    const hit=l.find(x=>x.syncedLyrics)||l.find(x=>x.plainLyrics);
+    if(!hit){box.textContent='No lyrics found for this song.';return}
+    box.textContent='';
+    if(!hit.syncedLyrics){box.textContent=hit.plainLyrics;return}
+    for(const row of hit.syncedLyrics.split('\n')){const m=row.match(/^\[(\d+):([\d.]+)\](.*)/);if(!m)continue;
+      const el=document.createElement('div');el.textContent=m[3].trim()||'♪';box.append(el);lines.push({t:+m[1]*60+ +m[2],el})}
+  }catch{if(current?.id===song.id)box.textContent='Lyrics could not be loaded.'}
+}
+const clock=t=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
+let seeking=false;
+setInterval(()=>{if(!current||!player?.getDuration)return;const t=player.getCurrentTime()||0,d=player.getDuration()||0;
+  if(!seeking)$('#seek').value=d?t/d*1000:0;$('#at').textContent=clock(t);$('#len').textContent=clock(d);
+  const cur=lines.filter(l=>l.t<=t).pop();if(cur&&!cur.el.classList.contains('cur')){lines.forEach(l=>l.el.classList.remove('cur'));cur.el.classList.add('cur');
+    if(document.body.classList.contains('full'))cur.el.scrollIntoView({block:'center',behavior:'smooth'})}},500);
+$('#seek').oninput=()=>seeking=true;
+$('#seek').onchange=e=>{seeking=false;if(current)player.seekTo(e.target.value/1000*player.getDuration(),true)};
+$('#pause').onclick=()=>{if(current)player.getPlayerState()===1?player.pauseVideo():player.playVideo()};
+function modes(){$('#shuffle').className=shuffle?'on':'';$('#repeat').textContent='🔁 '+{off:'Off',all:'All',one:'One'}[repeat];$('#repeat').className=repeat==='off'?'':'on'}
+$('#shuffle').onclick=()=>{shuffle=!shuffle;save('shuffle',shuffle);modes()};
+$('#repeat').onclick=()=>{repeat={off:'all',all:'one',one:'off'}[repeat];save('repeat',repeat);modes()};
+modes();
+const setFull=on=>{document.body.classList.toggle('full',on);$('#full').textContent=on?'✕ Close':'⤢ Now playing'};
+$('#full').onclick=()=>setFull(!document.body.classList.contains('full'));
+$('#showQueue').onclick=()=>{setFull(false);go('Queue')};
 $('#next').onclick=()=>next(true);
 $('#prev').onclick=()=>{if(history.length>1){history.pop();play(history.pop())}};
 $('#fav').onclick=()=>{if(!current)return;
@@ -204,14 +254,33 @@ $('#fav').onclick=()=>{if(!current)return;
 $('#jam').onclick=()=>{
   if(!window.Peer)return say('Jam could not load.');
   if(host)return share();
+  askName();
   say('Starting Jam…');host=new Peer();
   host.on('open',()=>{$('#jam').textContent='Share Jam';share()});
   host.on('error',e=>{say('Jam error: '+e.type);host=null;$('#jam').textContent='Start Jam'});
-  host.on('connection',c=>c.on('data',async m=>{
+  host.on('connection',c=>{
+    c.on('open',()=>{conns.push(c);c.send(state());if(tab==='Queue')draw()});
+    c.on('close',()=>{conns=conns.filter(x=>x!==c);if(tab==='Queue')draw()});
+    c.on('data',async m=>{
+    if(m.type==='hello'){c.who=String(m.name).slice(0,20);say(c.who+' joined the Jam')}
+    if(m.type==='skip')next(false);
     if(m.type==='search')try{c.send({type:'results',songs:await search(String(m.q).slice(0,100))})}catch(e){c.send({type:'error',text:e.message})}
-    if(m.type==='add'&&/^[\w-]{11}$/.test(m.song?.id)){if(current){queue.push(m.song);say('A friend added: '+m.song.title);if(tab==='Queue')draw()}else play(m.song)}
-  }));
+    if(m.type==='add'&&/^[\w-]{11}$/.test(m.song?.id)){if(current){queue.push({...m.song,by:c.who});say((c.who||'A friend')+' added: '+m.song.title);if(tab==='Queue')draw()}else play(m.song)}
+  });
+  });
 };
+const state=()=>({type:'state',current,queue,people:conns.length+1,names:[askName(),...conns.map(c=>c.who||'Friend')]});
+// Send the queue to everyone whenever it changes
+setInterval(()=>{if(!host)return;const m=state(),t=JSON.stringify(m);if(t===lastSent)return;lastSent=t;
+  conns.forEach(c=>c.open&&c.send(m));if(tab==='Queue')draw()},1000);
+function renderJam(){
+  const h=t=>{const e=document.createElement('h2');e.textContent=t;return e};
+  const line=x=>{const r=row(x);r.querySelector('div').onclick=null;return r};
+  const m=jamState,els=[h(`Jam · ${m.people} listening`),document.createTextNode((m.names||[]).join(', '))];
+  if(m.current)els.push(h('Now playing'),line(m.current),btn('⏭ Skip',()=>guest.send({type:'skip'})));
+  els.push(h('Next up'),...(m.queue.length?m.queue.map(line):[document.createTextNode('Nothing queued yet. Search below to add a song.')]),h('Add songs'));
+  $('#jamView').replaceChildren(...els);
+}
 function share(){
   const url=location.origin+location.pathname+'?jam='+host.id;
   say('Friends open: '+url);
@@ -221,9 +290,9 @@ if(jamId){
   $('#top').style.display='none';say('Joining Jam…');
   const me=new Peer();
   me.on('open',()=>{const c=me.connect(jamId);
-    c.on('open',()=>{guest=c;say('Joined. Tap a song to add it.');draw()});
-    c.on('data',m=>{if(m.type==='results'){results=m.songs;say('');draw()}else say(m.text)});
-    c.on('close',()=>say('The Jam ended.'))});
+    c.on('open',()=>{guest=c;c.send({type:'hello',name:askName()});say('Joined. Tap a song to add it.');draw()});
+    c.on('data',m=>{if(m.type==='state'){jamState=m;renderJam()}else if(m.type==='results'){results=m.songs;say('');draw()}else say(m.text)});
+    c.on('close',()=>{$('#jamView').replaceChildren();say('The Jam ended.')})});
   me.on('error',()=>say('Could not join. Ask for a new link.'));
 }
 tab=jamId?'Search':key?'Home':'Settings';
