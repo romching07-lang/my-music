@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin"><title>My Videos</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0f0f0f;color:#eee;font:15px system-ui,sans-serif;padding-bottom:70px}
+#top{position:sticky;top:0;background:#0f0f0f;z-index:2}#top.idle{display:none}#box{aspect-ratio:16/9;width:100%;max-height:60vh}#box iframe{width:100%;height:100%;border:0}
+#now{margin:8px;font-weight:700}main{padding:8px;max-width:800px;margin:auto}
+button,input{font:inherit;border:0;border-radius:20px;padding:9px 13px;background:#272727;color:#eee}button.on{background:#eee;color:#000}
+form,.row{display:flex;gap:6px;flex-wrap:wrap}input{flex:1;min-width:0}
+.card{margin:14px 0}.card img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;cursor:pointer}.card small{color:#999;display:block;margin:2px 0 6px}
+#bar{position:fixed;bottom:0;left:0;right:0;display:flex;background:#000;padding:8px}#bar button{flex:1;background:none;color:#999}#bar button.on{color:#fff}
+#msg{color:#f5a623;margin:6px 0}
+@media (min-width:900px) and (min-height:600px){
+  main{max-width:1400px}#view{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 16px;align-content:start}
+  #view>:not(.card){grid-column:1/-1;justify-self:start}#view>form,#view>.row{justify-self:stretch}#top{position:static;max-width:1100px;margin:auto}
+}
+#view.g{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:0 8px;align-content:start;max-width:none}
+#view.g>:not(.card){grid-column:1/-1;justify-self:start}#view.g>form,#view.g>.row{justify-self:stretch}
+.card{min-width:0}.card b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+#view.c3 .card,#view.c4 .card{font-size:11px}#view.c3 .card button,#view.c4 .card button{font-size:10px;padding:5px 6px;margin:0 2px 2px 0}
+select{font:inherit;border:0;border-radius:20px;padding:9px;background:#272727;color:#eee}
+</style></head><body>
+<div id="top" class="idle"><div id="box"><div id="player"></div></div><div class="row" style="align-items:center"><div id="now" style="flex:1;min-width:0"></div><button id="close">✕ Close</button></div></div>
+<main><div id="msg"></div><div id="view"></div></main><div id="bar"></div>
+<script>
+const $=s=>document.querySelector(s);
+function load(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}}
+function save(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
+let key=load('key',''),channels=load('v_channels',[]),later=load('v_later',[]),spots=load('v_spots',{}),seen=load('v_seen',[]);
+let player,ready=false,current=null,tab='Home',results=[],feed=null;
+const say=t=>$('#msg').textContent=t||'';
+const decode=s=>new DOMParser().parseFromString(s,'text/html').documentElement.textContent;
+async function api(path,params){
+  if(!key)throw Error('Add your YouTube API key first.');
+  const r=await fetch('https://www.googleapis.com/youtube/v3/'+path+'?'+new URLSearchParams({...params,key}));
+  const j=await r.json();if(!r.ok)throw Error(decode(j.error?.message||'YouTube request failed'));return j;
+}
+// Content filter (always on)
+const BLOCK=new RegExp('(?<!\\p{L})(porn\\p{L}*|xxx|sex|sexe|sexy|sexual\\p{L}*|nsfw|nudes?|nudity|naked|nackt\\p{L}*|boobs?|boobies|breasts?|breastfeed\\p{L}*|br(ü|ue)ste|titten|tits|titties|nipples?|seins|onlyfans|erotic\\p{L}*|erotik\\p{L}*|hentai|lingerie|thongs?|bikinis?|strippers?|striptease|orgasm\\p{L}*|masturbat\\p{L}*|penis\\p{L}*|vagina\\p{L}*|vulva|genital\\p{L}*|testicles?|scrotum|foreskin|crotch|groin|butts?|booty|ass|child ?birth\\p{L}*|giving birth|birth vlog|live birth|water birth|labou?r (and|&) delivery|c[- ]?section|caesarean|cesarean|accouchement|geburt|vasectomy|circumcis\\p{L}*|gyna?ecolog\\p{L}*)(?!\\p{L})|18\\+','iu');
+const ok=t=>!BLOCK.test(t||'');
+let hidden=load('v_hidden',[]);
+const clean=l=>l.filter(v=>v&&!hidden.includes(v.id)&&ok(v.title+' '+v.channel+' '+(v.about||'')));
+const toVideo=(id,s)=>({id,title:decode(s.title),channel:s.videoOwnerChannelTitle||s.channelTitle,channelId:s.videoOwnerChannelId||s.channelId,about:(s.description||'').slice(0,300),date:s.publishedAt,img:(s.thumbnails?.medium||s.thumbnails?.default)?.url});
+const run=async f=>{try{say('Loading…');await f();say('')}catch(e){say(e.message)}};
+async function addChannel(handle){
+  const j=await api('channels',{part:'snippet',forHandle:handle.trim().replace(/^@/,'').replace(/\s/g,'')});
+  const c=j.items?.[0];if(c&&!ok(c.snippet.title+' '+handle))throw Error('This channel is blocked by the content filter.');if(!c)throw Error('No channel with the handle "'+handle+'".');
+  if(!channels.some(x=>x.id===c.id))channels.push({id:c.id,title:c.snippet.title});save('v_channels',channels);feed=null;
+}
+async function uploads(c){
+  const j=await api('playlistItems',{part:'snippet',playlistId:'UU'+c.id.slice(2),maxResults:20});
+  return clean(j.items.map(i=>toVideo(i.snippet.resourceId.videoId,i.snippet)).filter(v=>v.img));
+}
+async function loadFeed(){
+  if(!load('v_started',false)){for(const h of ['CboysTV','WhistlinDiesel'])await addChannel(h).catch(()=>{});if(channels.length)save('v_started',true)}
+  feed=(await Promise.all(channels.map(c=>uploads(c).catch(()=>[])))).flat().sort((a,b)=>b.date.localeCompare(a.date));
+}
+let cols=load('v_cols',innerWidth>=900?4:2),query='',order='relevance',length='any',nextPage='',found=[],picks=null;
+async function search(more){
+  if(!ok(query)){results=[];found=[];nextPage='';throw Error('That search is blocked by the content filter.')}
+  const base={part:'snippet',maxResults:24,q:query,safeSearch:'strict'};
+  const j=await api('search',{...base,type:'video',videoEmbeddable:'true',order,videoDuration:length,...(more?{pageToken:nextPage}:{})});
+  const list=clean(j.items.map(i=>toVideo(i.id.videoId,i.snippet)));results=more?[...results,...list]:list;nextPage=j.nextPageToken||'';
+  if(!more)found=[...new Map(list.map(v=>[v.channelId,v.channel]))].filter(([id])=>!channels.some(c=>c.id===id)).slice(0,4);
+}
+// Suggestions: channels you watched plus popular videos in your kind of topics
+async function suggest(){
+  const watched=[...new Set(seen.map(v=>v.channelId).filter(id=>id&&!channels.some(c=>c.id===id)))].slice(0,3);
+  let pool=(await Promise.all(watched.map(id=>uploads({id}).catch(()=>[])))).flat();
+  for(const cat of ['2','17','24','28'])try{const j=await api('videos',{part:'snippet',chart:'mostPopular',videoCategoryId:cat,regionCode:'US',maxResults:20});
+    pool.push(...j.items.map(i=>toVideo(i.id,i.snippet)))}catch{}
+  const words=t=>t.toLowerCase().match(/\p{L}{4,}/gu)||[];const likes=new Set([...seen,...later].flatMap(v=>words(v.title+' '+v.channel)));
+  const done=new Set(seen.map(v=>v.id));
+  picks=clean(pool).filter(v=>!done.has(v.id)&&done.add(v.id)).map(v=>[words(v.title+' '+v.channel).filter(w=>likes.has(w)).length+Math.random(),v]).sort((a,b)=>b[0]-a[0]).slice(0,40).map(x=>x[1]);
+}
+function remember(){if(current&&ready){const t=player.getCurrentTime();if(t>10){spots[current.id]=Math.floor(t);save('v_spots',spots)}}}
+setInterval(remember,5000);
+function play(v){
+  if(!ready)return say('Player is still loading, tap again.');
+  if(!clean([v]).length)return say('Blocked by the content filter.');
+  remember();current=v;$('#top').classList.remove('idle');
+  player.loadVideoById({videoId:v.id,startSeconds:spots[v.id]||0});$('#now').textContent=v.title;
+  seen=[v,...seen.filter(x=>x.id!==v.id)].slice(0,50);save('v_seen',seen);scrollTo(0,0);
+}
+$('#close').onclick=()=>{remember();player?.stopVideo?.();current=null;$('#top').classList.add('idle')};
+window.onYouTubeIframeAPIReady=()=>{player=new YT.Player('player',{playerVars:{playsinline:1,rel:0},events:{onReady:()=>ready=true,
+  onStateChange:e=>{if(e.data===0&&current){delete spots[current.id];save('v_spots',spots)}},onError:()=>say('This video cannot play here.')}})};
+const tag=document.createElement('script');tag.src='https://www.youtube.com/iframe_api';document.body.append(tag);
+function btn(t,fn){const b=document.createElement('button');b.textContent=t;b.onclick=fn;return b}
+function card(v){
+  const d=document.createElement('div');d.className='card';const i=new Image();i.src=v.img;i.alt='';i.onclick=()=>play(v);
+  const b=document.createElement('b'),m=document.createElement('small');b.textContent=v.title;
+  m.textContent=v.channel+' · '+new Date(v.date).toLocaleDateString()+(spots[v.id]?' · continue watching':'');
+  const saved=later.some(x=>x.id===v.id);
+  const x=btn('✕ Hide',()=>{hidden.push(v.id);save('v_hidden',hidden);d.remove()});
+  d.append(i,b,m,btn('▶ Play',()=>play(v)),btn(saved?'✓ Saved':'+ Watch later',()=>{later=saved?later.filter(x=>x.id!==v.id):[v,...later];save('v_later',later);draw()}),x);
+  return d;
+}
+function form(placeholder,label,fn){const f=document.createElement('form'),q=document.createElement('input');q.placeholder=placeholder;f.append(q,btn(label));
+  f.onsubmit=e=>{e.preventDefault();if(q.value.trim())run(()=>fn(q.value.trim()))};return f}
+function draw(){
+  $('#bar').replaceChildren(...['Home','For you','Search','Channels','Library'].map(n=>{const b=btn(n,()=>{tab=n;say('');draw()});if(n===tab)b.className='on';return b}));
+  const v=$('#view');v.replaceChildren();const add=(...e)=>v.append(...e);
+  const grid=['Home','For you','Search','Library'].includes(tab)||tab==='Channel';v.className=grid?'g c'+cols:'';v.style.setProperty('--cols',cols);
+  const pick=(value,opts,fn)=>{const s=document.createElement('select');for(const [k,n] of opts)s.add(new Option(n,k,false,k==value));s.onchange=()=>fn(s.value);return s};
+  if(key&&grid)add(pick(cols,[[1,'1 per row'],[2,'2 per row'],[3,'3 per row'],[4,'4 per row']],n=>{cols=+n;save('v_cols',cols);draw()}));
+  const text=(t,el='p')=>{const p=document.createElement(el);p.textContent=t;add(p)};
+  if(!key){text('Paste your YouTube API key (the same one as for the music app).');
+    const f=document.createElement('form'),k=document.createElement('input');k.type='password';f.append(k,btn('Save'));
+    f.onsubmit=e=>{e.preventDefault();key=k.value.trim();save('key',key);draw()};add(f);return}
+  if(tab==='Home'){if(!feed){run(async()=>{await loadFeed();if(tab==='Home')draw()});return}
+    add(btn('⟳ Refresh',()=>{feed=null;draw()}),...clean(feed).map(card))}
+  if(tab==='For you'){if(!picks){run(async()=>{await suggest();if(tab==='For you')draw()});return}
+    add(btn('⟳ New suggestions',()=>{picks=null;draw()}),...clean(picks).map(card))}
+  if(tab==='Search'){
+    const f=form('Search YouTube','Search',async q=>{query=q;await search();draw()});f.querySelector('input').value=query;add(f);
+    const opts=document.createElement('div');opts.className='row';
+    const again=()=>{if(query)run(async()=>{await search();draw()})};
+    opts.append(pick(order,[['relevance','Best match'],['date','Newest'],['viewCount','Most viewed']],x=>{order=x;again()}),
+      pick(length,[['any','Any length'],['short','Under 4 min'],['medium','4–20 min'],['long','Over 20 min']],x=>{length=x;again()}));add(opts);
+    if(found.length){const r=document.createElement('div');r.className='row';r.append(...found.filter(([,n])=>ok(n)).map(([id,n])=>btn('+ Follow '+n,()=>{channels.push({id,title:n});save('v_channels',channels);feed=null;found=found.filter(x=>x[0]!==id);draw()})));add(r)}
+    add(...results.map(card));if(nextPage&&results.length)add(btn('Load more',()=>run(async()=>{await search(true);draw()})));
+  }
+  if(tab==='Channels'){add(form('Channel handle, e.g. @MrBeast','Add',async h=>{await addChannel(h);draw()}));
+    channels.forEach(c=>{const d=document.createElement('div');d.className='row';d.style.margin='10px 0';
+      const t=btn(c.title,()=>run(async()=>{const l=await uploads(c);tab='Channel';draw();add(...l.map(card))}));t.style.flex=1;
+      d.append(t,btn('✕',()=>{channels=channels.filter(x=>x.id!==c.id);save('v_channels',channels);feed=null;draw()}));add(d)})}
+  if(tab==='Library'){text('Watch later','h2');add(...clean(later).map(card));text('History','h2');if(seen.length)add(btn('🗑 Delete history',()=>{if(!confirm('Delete your watch history?'))return;seen=[];spots={};picks=null;current=null;player?.stopVideo?.();$('#top').classList.add('idle');save('v_seen',seen);save('v_spots',spots);draw()}));add(...clean(seen).map(card));
+    if(hidden.length)add(btn(`Bring back ${hidden.length} hidden`,()=>{hidden=[];save('v_hidden',hidden);draw()}))}
+}
+draw();
+</script></body></html>
