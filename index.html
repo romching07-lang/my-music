@@ -49,12 +49,19 @@ body.full #now{white-space:normal;font-size:18px;font-weight:700}
 #miniText{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 body{padding-bottom:140px}
 @media (min-width:900px) and (min-height:600px){#mini{left:196px;right:406px;bottom:8px}}
+/* Small video unless the big one is chosen. YouTube needs at least 200x200 on screen. */
+body:not(.video) #playerBox{width:200px;height:200px;max-height:none;aspect-ratio:auto;margin:0 auto}
+@media (max-width:899px),(max-height:599px){
+  body:not(.video):not(.full) #top:not(.idle){display:block;position:fixed;left:auto;top:auto;right:6px;bottom:128px;width:200px;padding:0;z-index:2}
+  body:not(.video):not(.full) #top:not(.idle)>:not(#playerBox){display:none}
+  body:not(.video){padding-bottom:340px}
+}
 </style></head><body>
 <div id="top" class="idle"><div id="playerBox"><div id="player"></div></div><div id="now">Nothing playing</div>
-<div class="row"><button id="prev">⏮</button><button id="next">⏭</button><button id="fav">♡</button><button id="full">⤢ Now playing</button><button id="showQueue">☰ Queue</button><button id="jam">Start Jam</button></div>
+<div class="row"><button id="prev">⏮</button><button id="next">⏭</button><button id="fav">♡</button><button id="full">⤢ Now playing</button><button id="video">📺 Big video</button><button id="showQueue">☰ Queue</button><button id="jam">Start Jam</button></div>
 <div id="extra"><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Position"><div class="times"><span id="at">0:00</span><span id="len">0:00</span></div>
 <div class="row"><button id="pause">⏯</button><button id="shuffle">🔀 Shuffle</button><button id="repeat">🔁 Off</button></div><div id="lyrics"></div></div></div>
-<main><nav id="tabs"></nav><div id="msg"></div><div id="jamView"></div><div id="view"></div></main><div id="mini" hidden><img id="miniImg" alt=""><div id="miniText"></div><button id="miniPlay">▶</button><button id="miniNext">⏭</button></div><div id="bar"></div>
+<main><nav id="tabs"></nav><div id="msg"></div><div id="jamView"></div><div id="view"></div></main><div id="mini" hidden><img id="miniImg" alt=""><div id="miniText"></div><button id="miniLyrics">Lyrics</button><button id="miniPlay">▶</button><button id="miniNext">⏭</button></div><div id="bar"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 const $=s=>document.querySelector(s);
@@ -270,8 +277,12 @@ modes();
 const setFull=on=>{document.body.classList.toggle('full',on);$('#full').textContent=on?'✕ Close':'⤢ Now playing'};
 $('#full').onclick=()=>setFull(!document.body.classList.contains('full'));
 $('#showQueue').onclick=()=>{setFull(false);go('Queue')};
+$('#jam').addEventListener('click',()=>setFull(false));
 function showMini(){$('#mini').hidden=false;$('#miniText').textContent=current.title+' · '+current.artist;$('#miniImg').src=current.img}
-$('#miniPlay').onclick=()=>$('#pause').click();$('#miniNext').onclick=()=>next(true);
+$('#miniPlay').onclick=()=>$('#pause').click();
+$('#miniLyrics').onclick=()=>{setFull(true);$('#lyrics').scrollIntoView({block:'start'})};
+const setVideo=on=>{document.body.classList.toggle('video',on);save('video',on);$('#video').textContent=on?'📺 Small video':'📺 Big video'};
+$('#video').onclick=()=>setVideo(!document.body.classList.contains('video'));setVideo(load('video',false));$('#miniNext').onclick=()=>next(true);
 $('#miniText').onclick=$('#miniImg').onclick=()=>{$('#full').click();scrollTo(0,0)};
 $('#next').onclick=()=>next(true);
 $('#prev').onclick=()=>{if(history.length>1){history.pop();play(history.pop())}};
@@ -433,7 +444,10 @@ function sample(n){
 }
 // ---- pads ----
 const loops=[.25,.5,1,2,4,8,16,32],fx=['Roll 1/4','Roll 1/2','Roll 1','Echo 3/4','Gate 1/8','Gate 1/4','Gate 1/2','Echo 1/2'];
+const modes=['Hot cue','Pad FX','Loop','Sampler'];
+function pickMode(d){d.picking=!d.picking;pads(d);clearTimeout(d.pt);if(d.picking){note('Deck '+'AB'[d.i]+': tap pad 1 Hot cue, 2 Pad FX, 3 Loop, 4 Sampler');d.pt=setTimeout(()=>{d.picking=false;pads(d);note('')},6000)}else note('')}
 function pad(d,n,down){
+  if(d.picking){if(down&&n<4){d.mode=modes[n];d.picking=false;clearTimeout(d.pt);note('');pads(d)}return}
   if(d.mode==='Sampler'){if(down)sample(n);return}
   if(!d.buf)return;
   if(d.mode==='Hot cue'&&down){if(d.hot[n]==null){d.hot[n]=now(d);save('hot:'+d.file,d.hot);pads(d)}else{d.loop=null;start(d,d.hot[n])}}
@@ -449,6 +463,7 @@ function pad(d,n,down){
 }
 function pads(d){
   const labels={'Hot cue':[...'ABCDEFGH'].map((c,i)=>d.hot[i]==null?c:'● '+c),Loop:loops.map(v=>v<1?'1/'+1/v:v),'Pad FX':fx,Sampler:samples}[d.mode];
+  if(d.picking)labels.splice(0,8,...modes,'','','','');
   d.ui.pads.replaceChildren(...labels.map((t,n)=>{const b=el('button','',t);
     b.onpointerdown=()=>pad(d,n,true);b.onpointerup=b.onpointercancel=b.onpointerleave=e=>{if(d.mode==='Pad FX')pad(d,n,false)};
     b.oncontextmenu=e=>{e.preventDefault();if(d.mode==='Hot cue'){d.hot[n]=null;save('hot:'+d.file,d.hot);pads(d)}};return b}));
@@ -465,23 +480,27 @@ const playBtn=d=>d.playing?stop(d):start(d);
 function cueBtn(d){if(d.playing){stop(d);d.pos=d.cue}else d.cue=d.pos}
 function sync(d){const o=decks[1-d.i];if(!d.bpm||!o.bpm)return;let r=o.bpm*o.rate/d.bpm;while(r>1.4)r/=2;while(r<.7)r*=2;setRate(d,r);
   d.ui.s.tempo.value=Math.max(0,Math.min(1,(r-1)/.2+.5))}
-function jog(d,n){if(!d.buf)return;if(d.playing){const r=d.rate;d.pos=now(d);d.at=ctx.currentTime;d.src.playbackRate.value=r*(1+Math.max(-4,Math.min(4,n))*.02);clearTimeout(d.jt);d.jt=setTimeout(()=>{if(d.src){d.src.playbackRate.value=d.rate}},80)}else seek(d,d.pos+n*.02)}
+const restart=d=>{if(d.buf)seek(d,0)};
+function jog(d,n){if(!d.buf)return;d.turn=(d.turn||0)+n*.05; // the wheel scrolls through the song
+  if(!d.jt)d.jt=setTimeout(()=>{d.jt=0;const t=d.turn;d.turn=0;seek(d,now(d)+t)},50)}
 function deckUI(d){
   const box=el('div','deck'),u=d.ui={s:{}};
   u.name=el('div','name','Deck '+'AB'[d.i]+': empty');u.info=el('div','','');u.canvas=el('canvas');u.canvas.width=600;u.canvas.height=48;
   u.canvas.onpointerdown=e=>{if(d.buf){const r=u.canvas.getBoundingClientRect();seek(d,(e.clientX-r.left)/r.width*d.buf.duration)}};
-  const t=el('div','row');u.play=btn('▶ Play',()=>playBtn(d));t.append(u.play,btn('Cue',()=>cueBtn(d)),btn('Sync',()=>sync(d)),btn('‹',()=>jog(d,-3)),btn('›',()=>jog(d,3)));
+  const t=el('div','row');u.play=btn('▶ Play',()=>playBtn(d));t.append(u.play,btn('⏮',()=>restart(d)),btn('Cue',()=>cueBtn(d)),btn('Sync',()=>sync(d)),btn('‹',()=>jog(d,-3)),btn('›',()=>jog(d,3)));
   box.append(u.name,u.info,u.canvas,t);
   for(const [id,label,def,fn] of sliders){const l=el('label'),r=el('input');Object.assign(r,{type:'range',min:0,max:1,step:.005,value:def});
     r.oninput=()=>fn(d,+r.value);u.s[id]=r;l.append(el('span','',label),r);box.append(l);
     controls[id+d.i]=v=>{r.value=v;fn(d,v)}}
-  const m=el('div','row');u.modes=['Hot cue','Pad FX','Loop','Sampler'].map(n=>btn(n,()=>{d.mode=n;pads(d)}));m.append(...u.modes);
+  const m=el('div','row');u.modes=modes.map(n=>btn(n,()=>{d.mode=n;pads(d)}));m.append(...u.modes);
   u.pads=el('div','pads');box.append(m,u.pads);
-  controls['play'+d.i]=(v,on)=>on&&playBtn(d);controls['cue'+d.i]=(v,on)=>on&&cueBtn(d);controls['sync'+d.i]=(v,on)=>on&&sync(d);
-  controls['jog'+d.i]=(v,on,raw)=>jog(d,raw-64);for(let n=0;n<8;n++)controls['pad'+d.i+'_'+n]=(v,on)=>pad(d,n,on);
+  controls['play'+d.i]=(v,on)=>on&&playBtn(d);controls['cue'+d.i]=(v,on)=>on&&(shifted()?restart(d):cueBtn(d));controls['sync'+d.i]=(v,on)=>on&&(shifted()?pickMode(d):sync(d));
+  controls['shift'+d.i]=(v,on)=>d.shift=on;controls['restart'+d.i]=(v,on)=>on&&restart(d);controls['modes'+d.i]=(v,on)=>on&&pickMode(d);controls['jogb'+d.i]=controls['jog'+d.i]=(v,on,raw)=>jog(d,raw-64);
+  for(let n=0;n<8;n++)controls['pad'+d.i+'_'+n]=(v,on)=>pad(d,n,on);
   controls['load'+d.i]=(v,on)=>{if(on&&picked)loadDeck(d,picked)};
   return box;
 }
+const shifted=()=>decks.some(d=>d.shift);
 let picked=null;
 function drawList(){
   const sel=$('#djsrc'),list=$('#djlist');if(!list)return;
@@ -496,7 +515,11 @@ function drawList(){
 const steps=[];
 for(const [n,d] of [['left','0'],['right','1']]){
   for(const [id,t] of [['play','PLAY/PAUSE'],['cue','CUE'],['sync','BEAT SYNC']])steps.push([id+d,`Press ${t} on the ${n} deck`,'note']);
-  steps.push(['jog'+d,`Turn the ${n} jog wheel`,'cc']);
+  steps.push(['jog'+d,`Turn the top of the ${n} jog wheel`,'cc']);
+  steps.push(['jogb'+d,`Turn the outer edge of the ${n} jog wheel (Skip if nothing happens)`,'cc']);
+  steps.push(['shift'+d,`Press SHIFT on the ${n} side (Skip if already learned)`,'note']);
+  steps.push(['modes'+d,`Hold SHIFT and press ${n} BEAT SYNC (Skip if nothing happens)`,'note']);
+  steps.push(['restart'+d,`Hold SHIFT and press ${n} CUE (Skip if nothing happens)`,'note']);
   for(const [id,t] of [['tempo','tempo slider'],['trim','TRIM knob'],['high','EQ HI knob'],['mid','EQ MID knob'],['low','EQ LOW knob'],['filter','filter (CFX) knob'],['vol','volume fader']])steps.push([id+d,`Move the ${n} ${t}`,'cc']);
   for(let i=0;i<8;i++)steps.push([`pad${d}_${i}`,`In HOT CUE mode, press ${n} pad ${i+1}`,'note']);
   steps.push(['load'+d,`Press LOAD on the ${n} side (skip if none)`,'note']);
@@ -514,7 +537,10 @@ function onMidi(e){
   const k=(cc?'cc':'n')+(st&15)+':'+num;
   if(learning){const s=steps[step];if(!s||(s[2]==='cc')!==cc||(!cc&&!on)||k===lastKey||used.has(k))return;
     midiMap[k]=s[0];used.add(k);lastKey=k;step++;save('midi',midiMap);showStep();return}
-  const id=midiMap[k];if(id)controls[id]?.(id.startsWith('tempo')?1-val/127:val/127,on,val);
+  let id=midiMap[k];
+  if(!id&&!cc){const d=decks.find(d=>d.picking); // pads send another channel while SHIFT is held
+    if(d)for(let n=0;n<4;n++){const p=Object.keys(midiMap).find(x=>midiMap[x]===`pad${d.i}_${n}`);if(p?.split(':')[1]===String(num))id=`pad${d.i}_${n}`}}
+  if(id)controls[id]?.(val/127,on,val);
 }
 async function connect(){
   if(!navigator.requestMIDIAccess)return note('This browser cannot read controllers. Use Chrome.');
